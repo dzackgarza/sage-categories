@@ -1,8 +1,4 @@
-# ai-review-ci SageMath QC delegation justfile.
-# The central implementation lives in ~/ai-review-ci/justfiles/sage.just.
-# Public recipes delegate to that central justfile while preserving this repo as the caller root.
 
-# ai-review-ci contract variables consumed by doctor and workflow installers.
 ai_review_ci_schema_version := "1"
 ai_review_ci_profile := "sage"
 ai_review_ci_ref := "main"
@@ -10,21 +6,15 @@ ai_review_ci_release_channel := "main"
 ai_review_ci_workflow_template_version := "1"
 ai_review_ci_local_delegation := "global-justfile"
 ai_review_ci_default_branch := "main"
-# List available recipes.
+[private]
 default:
     @just --list
 
-# Run commit-tier SageMath QC through the central implementation.
+[private]
 test-commit:
     @just -f ~/ai-review-ci/justfiles/sage.just -d . test-commit
 
-# Architecture invariants from specs/system.md and specs/resolution.md (D132): a hard stop before push.
-#
-# The coverage check runs first (D174): a rule whose file glob matches nothing is green
-# because it read nothing, which is not a measurement. A rule names only packages in the
-# tree, so each P-phase adds its package back to the rules it owns, exactly as the
-# pyproject comment states for the import contracts.
-# Cheap local boundary check: import graph plus structural leaf rules, no Sage runtime.
+[private]
 architecture-boundary:
     #!/usr/bin/env bash
     set +e
@@ -34,17 +24,17 @@ architecture-boundary:
     ast_status=$?
     if [ "$import_status" -ne 0 ] || [ "$ast_status" -ne 0 ]; then exit 1; fi
 
+[private]
 architecture:
     uv run --no-project --python 3.14 --with pyyaml python scripts/rule_coverage.py
     uv run --no-project --python 3.14 --with pyyaml python scripts/architecture_regressions.py
     just architecture-boundary
 
-# Validate the governing plan and its native issue dependencies.
+[private]
 plan-state:
     bash scripts/plan_state.sh
 
-# Regenerate the compiler-derived static projection and make every emitted stub
-# satisfy the same global Ruff contract used by repository QC.
+[private]
 generate-stubs:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -58,38 +48,16 @@ generate-stubs:
     uvx --from ruff ruff format --check --config "$ruff_config" "${stubs[@]}"
     uvx --from ruff ruff check --config "$ruff_config" "${stubs[@]}"
 
-# Run the full SageMath test suite before pushing.
+[private]
 test-push: plan-state architecture
     @just -f ~/ai-review-ci/justfiles/sage.just -d . test-push
 
-# Run CI acceptance QC through the central implementation.
+[private]
 test-ci:
     @just -f ~/ai-review-ci/justfiles/sage.just -d . test-ci
 
-# The research Sage environment, run rather than extracted.
-#
-# ghcr.io/dzackgarza/sage:develop is published by the fork itself, from the
-# same `just research-environment-sync` the desk runs. Every repository that
-# writes Sage against that fork consumes this one build; none of them compiles
-# Sage, and none of them reaches for upstream's image, which is a different
-# Sage on Python 3.12.
-#
-# The image states its own consumption rule: /sage is neither relocatable nor
-# separable. SAGE_ROOT is baked in at configure time, sagelib's extension
-# modules link against the Debian libraries the image installs, and the venv
-# interpreter is a uv symlink into /root, outside /sage entirely. QC therefore
-# runs inside the container and reaches it through host wrappers.
-#
-# The profile derives `python` and `sage-preparse` as siblings of SAGE_BIN, so
-# all three wrappers share one directory. It preparses into host tempdirs and
-# byte-compiles from a script on stdin, so the tempdir roots are mounted at
-# their own paths and exec keeps stdin open.
-#
-# The sage profile installs nothing and asserts SAGE_BIN is executable, so this
-# runs before that assertion: _qc.yml calls it ahead of setup-profile, and
-# $GITHUB_ENV is the channel that reaches the validating step.
 
-# CI: start the research Sage environment and export SAGE_BIN.
+[private]
 ci-provision-sage:
     #!/usr/bin/env bash
     set -euo pipefail
@@ -124,18 +92,17 @@ ci-provision-sage:
         | sudo tee "${sage_dir}/python" >/dev/null
     sudo chmod +x "${sage_dir}/python"
     sage_bin="${sage_dir}/sage"
-    # Install this checkout, its runtime dependencies, and its QC dependency group together.
     docker exec -i -w "${workspace}" sage-env /sage/.venv/bin/uv pip install \
         --python /sage/.venv/bin/python \
         --project "${workspace}" \
         --group dev \
         --editable "${workspace}"
-    # GAP PackageManager resolves the exact native package releases into this checkout.
     docker exec -i -w "${workspace}" sage-env gap -q -r --packagedirs "${workspace}/.gap/pkg" "${workspace}/.gap-packages.g"
-    # JuliaPkg reads the package-owned juliapkg.json and resolves Julia, Catlab, and GATlab.
     docker exec -i -w "${workspace}" sage-env /sage/.venv/bin/python -m juliapkg resolve
-    # The CI tier measures coverage with the Sage interpreter's own Python, so
-    # the tool has to live in that environment rather than on the runner.
     "${sage_dir}/python" -m uv pip install --quiet coverage
     echo "SAGE_BIN=$sage_bin" >> "${GITHUB_ENV:-/dev/stdout}"
     "$sage_bin" -c "import sage_categories; print('sage_categories', sage_categories.version())"
+
+[doc("Run one Sage test file or an exact case in that file.")]
+test-file file case="":
+    @just -f ~/ai-review-ci/justfiles/sage.just -d . test-file {{quote(file)}} {{quote(case)}}

@@ -79,6 +79,7 @@ def test_acyclic_graph_cannot_reverse_or_hide_milestone_work(tmp_path: Path, tod
 
 @pytest.fixture
 def gate_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
+    """Exercise the real gate and validator with only external responses substituted."""
     scripts = tmp_path / "scripts"
     scripts.mkdir()
     for name in ("plan_state.sh", "plan_state.py"):
@@ -106,8 +107,6 @@ def gate_repo(tmp_path: Path) -> tuple[Path, dict[str, str]]:
     (tmp_path / "report.json").write_text(json.dumps(report))
     binaries = tmp_path / "bin"
     binaries.mkdir()
-    # Substitute only the external command responses. The real shell gate and
-    # local prerequisite validator execute unchanged, including failure exits.
     uvx = binaries / "uvx"
     uvx.write_text(
         f"#!{sys.executable}\n"
@@ -190,6 +189,24 @@ def test_invalid_current_prerequisites_fail(gate_repo: tuple[Path, dict[str, str
     repo, env = gate_repo
     (repo / "TODO.md").write_text(todo)
     assert run_gate(repo, env).returncode != 0
+
+
+def test_closed_consumer_requires_closed_prerequisite(gate_repo: tuple[Path, dict[str, str]]) -> None:
+    repo, env = gate_repo
+    todo = repo / "TODO.md"
+    closed_consumer = MILESTONE_DAG.replace(
+        "`core-consumer` | **Open.** | `core`",
+        "`core-consumer` | **Closed.** | `core`",
+    )
+    todo.write_text(closed_consumer)
+    result = run_gate(repo, env)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "plan-state: core-consumer: prerequisite core is not Closed" in result.stderr
+
+    todo.write_text(closed_consumer.replace("`core` | **Open.** | none", "`core` | **Closed.** | none"))
+    result = run_gate(repo, env)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "current TODO prerequisite graph valid" in result.stdout
 
 
 def write_card(path: Path, card: dict[str, object], accepted: bool = True) -> None:
